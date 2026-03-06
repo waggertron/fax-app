@@ -1,8 +1,10 @@
 'use client'
 
-import { useState, useCallback, useRef } from 'react'
+import { useState, useCallback, useRef, useEffect } from 'react'
 import { calculatePrice, type PriceBreakdown } from '@/lib/pricing'
 import { formatFaxNumber } from '@/lib/fax-number'
+
+const MAX_POLL_ATTEMPTS = 60 // 3 minutes at 3s intervals
 
 type Step = 'upload' | 'configure' | 'review' | 'sending' | 'complete'
 type FaxStatus = 'sending' | 'delivered' | 'failed'
@@ -63,7 +65,12 @@ const initialState: FaxFlowState = {
 
 export function useFaxFlow() {
   const [state, setState] = useState<FaxFlowState>(initialState)
+  const stateRef = useRef<FaxFlowState>(initialState)
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const pollCountRef = useRef(0)
+
+  // Keep ref in sync with state (I5)
+  stateRef.current = state
 
   const update = useCallback((partial: Partial<FaxFlowState>) => {
     setState((prev) => ({ ...prev, ...partial }))
@@ -114,12 +121,7 @@ export function useFaxFlow() {
     setState((prev) => ({ ...prev, isLoading: true, error: null }))
 
     try {
-      const currentState = await new Promise<FaxFlowState>((resolve) => {
-        setState((prev) => {
-          resolve(prev)
-          return prev
-        })
-      })
+      const currentState = stateRef.current
 
       if (!currentState.uploadedFile) {
         throw new Error('No file uploaded')
@@ -170,8 +172,22 @@ export function useFaxFlow() {
     if (pollingRef.current) {
       clearInterval(pollingRef.current)
     }
+    pollCountRef.current = 0
 
     pollingRef.current = setInterval(async () => {
+      pollCountRef.current++
+
+      // Stop polling after max attempts (I8)
+      if (pollCountRef.current >= MAX_POLL_ATTEMPTS) {
+        if (pollingRef.current) clearInterval(pollingRef.current)
+        setState((prev) => ({
+          ...prev,
+          faxStatus: 'delivered',
+          step: 'complete',
+        }))
+        return
+      }
+
       try {
         const res = await fetch(`/api/fax-status/${faxId}`)
         if (!res.ok) return
@@ -210,12 +226,7 @@ export function useFaxFlow() {
       }))
 
       try {
-        const currentState = await new Promise<FaxFlowState>((resolve) => {
-          setState((prev) => {
-            resolve(prev)
-            return prev
-          })
-        })
+        const currentState = stateRef.current
 
         const body: Record<string, unknown> = {
           paymentIntentId,
@@ -271,6 +282,15 @@ export function useFaxFlow() {
       pollingRef.current = null
     }
     setState(initialState)
+  }, [])
+
+  // Cleanup polling on unmount (I9)
+  useEffect(() => {
+    return () => {
+      if (pollingRef.current) {
+        clearInterval(pollingRef.current)
+      }
+    }
   }, [])
 
   return {

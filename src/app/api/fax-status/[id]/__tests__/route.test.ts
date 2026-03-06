@@ -22,18 +22,18 @@ describe('GET /api/fax-status/[id]', () => {
   it('returns fax status when successful', async () => {
     vi.mocked(getFaxStatus).mockResolvedValue({
       success: true,
-      data: { id: 'fax-123', status: 'success' },
+      data: { id: 123, status: 'success' },
     })
 
-    const res = await GET(makeRequest('fax-123'), {
-      params: Promise.resolve({ id: 'fax-123' }),
+    const res = await GET(makeRequest('123'), {
+      params: Promise.resolve({ id: '123' }),
     })
     expect(res.status).toBe(200)
 
     const json = await res.json()
-    expect(json.faxId).toBe('fax-123')
+    expect(json.faxId).toBe('123')
     expect(json.status).toBe('success')
-    expect(getFaxStatus).toHaveBeenCalledWith('fax-123')
+    expect(getFaxStatus).toHaveBeenCalledWith('123')
   })
 
   it('returns 500 when getFaxStatus fails', async () => {
@@ -42,8 +42,8 @@ describe('GET /api/fax-status/[id]', () => {
       message: 'Phaxio API error: 500 Internal Server Error',
     })
 
-    const res = await GET(makeRequest('fax-456'), {
-      params: Promise.resolve({ id: 'fax-456' }),
+    const res = await GET(makeRequest('456'), {
+      params: Promise.resolve({ id: '456' }),
     })
     expect(res.status).toBe(500)
 
@@ -54,11 +54,11 @@ describe('GET /api/fax-status/[id]', () => {
   it('returns "unknown" status when data has no status field', async () => {
     vi.mocked(getFaxStatus).mockResolvedValue({
       success: true,
-      data: { id: 'fax-789', status: '' },
+      data: { id: 789, status: '' },
     })
 
-    const res = await GET(makeRequest('fax-789'), {
-      params: Promise.resolve({ id: 'fax-789' }),
+    const res = await GET(makeRequest('789'), {
+      params: Promise.resolve({ id: '789' }),
     })
     const json = await res.json()
     expect(json.status).toBe('unknown')
@@ -69,10 +69,21 @@ describe('GET /api/fax-status/[id]', () => {
       success: true,
     })
 
-    const res = await GET(makeRequest('fax-000'), {
-      params: Promise.resolve({ id: 'fax-000' }),
+    const res = await GET(makeRequest('000'), {
+      params: Promise.resolve({ id: '000' }),
     })
     const json = await res.json()
     expect(json.status).toBe('unknown')
+  })
+
+  it('rejects non-numeric fax IDs', async () => {
+    const res = await GET(makeRequest('abc-123'), {
+      params: Promise.resolve({ id: 'abc-123' }),
+    })
+    expect(res.status).toBe(400)
+
+    const json = await res.json()
+    expect(json.error).toBe('Invalid fax ID')
+    expect(getFaxStatus).not.toHaveBeenCalled()
   })
 })

@@ -19,30 +19,49 @@ export async function POST(request: NextRequest) {
     )
   }
 
-  const body = await request.json()
-  const { pageCount, hasCoverPage, email, fileId, faxNumber } = body
+  try {
+    const body = await request.json()
+    const { pageCount, hasCoverPage, email, fileId, faxNumber } = body
 
-  if (!pageCount || !email || !fileId || !faxNumber) {
-    return NextResponse.json({ error: 'Missing required fields' }, { status: 400 })
+    if (!pageCount || !email || !fileId || !faxNumber) {
+      return NextResponse.json({ error: 'Missing required fields' }, { status: 400 })
+    }
+
+    // Validate pageCount is a positive integer (I7)
+    const parsedPageCount = Math.floor(Number(pageCount))
+    if (!Number.isFinite(parsedPageCount) || parsedPageCount < 1) {
+      return NextResponse.json({ error: 'Invalid page count' }, { status: 400 })
+    }
+
+    // Basic email format validation (I6)
+    if (typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return NextResponse.json({ error: 'Invalid email address' }, { status: 400 })
+    }
+
+    const price = calculatePrice(parsedPageCount, hasCoverPage)
+
+    const paymentIntent = await stripe.paymentIntents.create({
+      amount: price.total,
+      currency: 'usd',
+      receipt_email: email,
+      metadata: {
+        fileId,
+        faxNumber,
+        pageCount: String(parsedPageCount),
+        hasCoverPage: String(hasCoverPage),
+      },
+    })
+
+    return NextResponse.json({
+      clientSecret: paymentIntent.client_secret,
+      amount: price.total,
+      breakdown: price,
+    })
+  } catch (err) {
+    console.error('Payment error:', err)
+    return NextResponse.json(
+      { error: 'An error occurred processing payment' },
+      { status: 500 }
+    )
   }
-
-  const price = calculatePrice(pageCount, hasCoverPage)
-
-  const paymentIntent = await stripe.paymentIntents.create({
-    amount: price.total,
-    currency: 'usd',
-    receipt_email: email,
-    metadata: {
-      fileId,
-      faxNumber,
-      pageCount: String(pageCount),
-      hasCoverPage: String(hasCoverPage),
-    },
-  })
-
-  return NextResponse.json({
-    clientSecret: paymentIntent.client_secret,
-    amount: price.total,
-    breakdown: price,
-  })
 }
