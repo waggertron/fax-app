@@ -894,7 +894,580 @@ git commit -m "feat: add file upload API route with temp storage"
 
 ---
 
-## Task 7: Payment API Route
+## Task 7: Magic Byte File Validation with TDD
+
+**Files:**
+- Create: `src/lib/magic-bytes.ts`
+- Create: `src/lib/__tests__/magic-bytes.test.ts`
+- Modify: `src/app/api/upload/route.ts`
+
+**Step 1: Write failing tests**
+
+Create `src/lib/__tests__/magic-bytes.test.ts`:
+```typescript
+import { describe, it, expect } from 'vitest'
+import { detectFileType } from '../magic-bytes'
+
+describe('magic byte detection', () => {
+  it('detects PDF by magic bytes', () => {
+    const buffer = Buffer.from('%PDF-1.4 rest of content', 'ascii')
+    expect(detectFileType(buffer)).toBe('application/pdf')
+  })
+
+  it('detects PNG by magic bytes', () => {
+    const buffer = Buffer.alloc(16)
+    buffer[0] = 0x89
+    buffer[1] = 0x50 // P
+    buffer[2] = 0x4e // N
+    buffer[3] = 0x47 // G
+    buffer[4] = 0x0d
+    buffer[5] = 0x0a
+    buffer[6] = 0x1a
+    buffer[7] = 0x0a
+    expect(detectFileType(buffer)).toBe('image/png')
+  })
+
+  it('detects JPEG by magic bytes', () => {
+    const buffer = Buffer.alloc(4)
+    buffer[0] = 0xff
+    buffer[1] = 0xd8
+    buffer[2] = 0xff
+    expect(detectFileType(buffer)).toBe('image/jpeg')
+  })
+
+  it('detects TIFF (little-endian) by magic bytes', () => {
+    const buffer = Buffer.alloc(4)
+    buffer[0] = 0x49 // I
+    buffer[1] = 0x49 // I
+    buffer[2] = 0x2a
+    buffer[3] = 0x00
+    expect(detectFileType(buffer)).toBe('image/tiff')
+  })
+
+  it('detects TIFF (big-endian) by magic bytes', () => {
+    const buffer = Buffer.alloc(4)
+    buffer[0] = 0x4d // M
+    buffer[1] = 0x4d // M
+    buffer[2] = 0x00
+    buffer[3] = 0x2a
+    expect(detectFileType(buffer)).toBe('image/tiff')
+  })
+
+  it('detects ZIP-based formats (DOCX, XLSX, PPTX) by magic bytes', () => {
+    const buffer = Buffer.alloc(4)
+    buffer[0] = 0x50 // P
+    buffer[1] = 0x4b // K
+    buffer[2] = 0x03
+    buffer[3] = 0x04
+    expect(detectFileType(buffer)).toBe('application/zip')
+  })
+
+  it('returns null for unknown format', () => {
+    const buffer = Buffer.from('random data here', 'ascii')
+    expect(detectFileType(buffer)).toBeNull()
+  })
+
+  it('returns null for empty buffer', () => {
+    const buffer = Buffer.alloc(0)
+    expect(detectFileType(buffer)).toBeNull()
+  })
+})
+```
+
+**Step 2: Run tests to verify they fail**
+
+```bash
+npm run test:run -- src/lib/__tests__/magic-bytes.test.ts
+```
+
+Expected: FAIL — module not found.
+
+**Step 3: Write minimal implementation**
+
+Create `src/lib/magic-bytes.ts`:
+```typescript
+interface MagicSignature {
+  bytes: number[]
+  offset: number
+  mimeType: string
+}
+
+const SIGNATURES: MagicSignature[] = [
+  // PDF: %PDF
+  { bytes: [0x25, 0x50, 0x44, 0x46], offset: 0, mimeType: 'application/pdf' },
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  { bytes: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], offset: 0, mimeType: 'image/png' },
+  // JPEG: FF D8 FF
+  { bytes: [0xff, 0xd8, 0xff], offset: 0, mimeType: 'image/jpeg' },
+  // TIFF little-endian: 49 49 2A 00
+  { bytes: [0x49, 0x49, 0x2a, 0x00], offset: 0, mimeType: 'image/tiff' },
+  // TIFF big-endian: 4D 4D 00 2A
+  { bytes: [0x4d, 0x4d, 0x00, 0x2a], offset: 0, mimeType: 'image/tiff' },
+  // ZIP (DOCX, XLSX, PPTX are ZIP-based): 50 4B 03 04
+  { bytes: [0x50, 0x4b, 0x03, 0x04], offset: 0, mimeType: 'application/zip' },
+]
+
+export function detectFileType(buffer: Buffer): string | null {
+  if (buffer.length < 4) return null
+
+  for (const sig of SIGNATURES) {
+    if (buffer.length < sig.offset + sig.bytes.length) continue
+
+    const match = sig.bytes.every(
+      (byte, i) => buffer[sig.offset + i] === byte
+    )
+
+    if (match) return sig.mimeType
+  }
+
+  return null
+}
+
+const ZIP_BASED_MIMES = new Set([
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+])
+
+export function validateMagicBytes(buffer: Buffer, claimedMimeType: string): boolean {
+  const detectedType = detectFileType(buffer)
+  if (!detectedType) return false
+
+  // ZIP-based Office formats: magic bytes show as application/zip
+  if (ZIP_BASED_MIMES.has(claimedMimeType)) {
+    return detectedType === 'application/zip'
+  }
+
+  return detectedType === claimedMimeType
+}
+```
+
+**Step 4: Run tests to verify they pass**
+
+```bash
+npm run test:run -- src/lib/__tests__/magic-bytes.test.ts
+```
+
+Expected: All 8 tests PASS.
+
+**Step 5: Integrate into upload API route**
+
+Modify `src/app/api/upload/route.ts` — add after the MIME type check:
+```typescript
+import { validateMagicBytes } from '@/lib/magic-bytes'
+
+// After: if (!ACCEPTED_FORMATS[file.type]) { ... }
+// Add:
+const buffer = Buffer.from(await file.arrayBuffer())
+
+if (!validateMagicBytes(buffer, file.type)) {
+  return NextResponse.json(
+    { error: 'File content does not match its declared type' },
+    { status: 400 }
+  )
+}
+```
+
+**Step 6: Commit**
+
+```bash
+git add src/lib/magic-bytes.ts src/lib/__tests__/magic-bytes.test.ts src/app/api/upload/route.ts
+git commit -m "feat: add magic byte file validation for upload security"
+```
+
+---
+
+## Task 8: Filename Sanitization with TDD
+
+**Files:**
+- Create: `src/lib/sanitize.ts`
+- Create: `src/lib/__tests__/sanitize.test.ts`
+
+**Step 1: Write failing tests**
+
+Create `src/lib/__tests__/sanitize.test.ts`:
+```typescript
+import { describe, it, expect } from 'vitest'
+import { sanitizeFilename, sanitizeText } from '../sanitize'
+
+describe('sanitizeFilename', () => {
+  it('passes through normal filenames', () => {
+    expect(sanitizeFilename('document.pdf')).toBe('document.pdf')
+  })
+
+  it('strips path traversal', () => {
+    expect(sanitizeFilename('../../../etc/passwd')).toBe('passwd')
+    expect(sanitizeFilename('..\\..\\windows\\system32')).toBe('system32')
+  })
+
+  it('strips null bytes', () => {
+    expect(sanitizeFilename('file\x00.pdf')).toBe('file.pdf')
+  })
+
+  it('replaces special characters with underscores', () => {
+    expect(sanitizeFilename('my <file> "name".pdf')).toBe('my _file_ _name_.pdf')
+  })
+
+  it('truncates to max length', () => {
+    const longName = 'a'.repeat(300) + '.pdf'
+    const result = sanitizeFilename(longName)
+    expect(result.length).toBeLessThanOrEqual(255)
+    expect(result.endsWith('.pdf')).toBe(true)
+  })
+
+  it('handles empty string', () => {
+    expect(sanitizeFilename('')).toBe('unnamed')
+  })
+
+  it('strips leading/trailing dots and spaces', () => {
+    expect(sanitizeFilename('  .hidden.pdf  ')).toBe('hidden.pdf')
+  })
+})
+
+describe('sanitizeText', () => {
+  it('passes through normal text', () => {
+    expect(sanitizeText('Hello World')).toBe('Hello World')
+  })
+
+  it('strips HTML tags', () => {
+    expect(sanitizeText('<script>alert("xss")</script>Hello')).toBe('Hello')
+  })
+
+  it('strips null bytes', () => {
+    expect(sanitizeText('hello\x00world')).toBe('helloworld')
+  })
+
+  it('trims whitespace', () => {
+    expect(sanitizeText('  hello  ')).toBe('hello')
+  })
+
+  it('truncates to max length', () => {
+    const result = sanitizeText('a'.repeat(2000), 500)
+    expect(result.length).toBe(500)
+  })
+})
+```
+
+**Step 2: Run tests to verify they fail**
+
+```bash
+npm run test:run -- src/lib/__tests__/sanitize.test.ts
+```
+
+Expected: FAIL.
+
+**Step 3: Write minimal implementation**
+
+Create `src/lib/sanitize.ts`:
+```typescript
+const UNSAFE_FILENAME_CHARS = /[<>:"/\\|?*\x00-\x1f]/g
+const MAX_FILENAME_LENGTH = 255
+
+export function sanitizeFilename(filename: string): string {
+  if (!filename || !filename.trim()) return 'unnamed'
+
+  // Strip null bytes
+  let clean = filename.replace(/\x00/g, '')
+
+  // Strip path traversal (take only the last segment)
+  clean = clean.replace(/\\/g, '/').split('/').pop() || 'unnamed'
+
+  // Strip leading dots and spaces
+  clean = clean.replace(/^[\s.]+/, '')
+
+  // Replace unsafe characters
+  clean = clean.replace(UNSAFE_FILENAME_CHARS, '_')
+
+  // Trim trailing spaces
+  clean = clean.trimEnd()
+
+  if (!clean) return 'unnamed'
+
+  // Truncate while preserving extension
+  if (clean.length > MAX_FILENAME_LENGTH) {
+    const extMatch = clean.match(/\.[^.]+$/)
+    const ext = extMatch ? extMatch[0] : ''
+    const maxBase = MAX_FILENAME_LENGTH - ext.length
+    clean = clean.slice(0, maxBase) + ext
+  }
+
+  return clean
+}
+
+export function sanitizeText(text: string, maxLength: number = 1000): string {
+  let clean = text
+
+  // Strip null bytes
+  clean = clean.replace(/\x00/g, '')
+
+  // Strip HTML tags
+  clean = clean.replace(/<[^>]*>/g, '')
+
+  // Trim
+  clean = clean.trim()
+
+  // Truncate
+  if (clean.length > maxLength) {
+    clean = clean.slice(0, maxLength)
+  }
+
+  return clean
+}
+```
+
+**Step 4: Run tests to verify they pass**
+
+```bash
+npm run test:run -- src/lib/__tests__/sanitize.test.ts
+```
+
+Expected: All tests PASS.
+
+**Step 5: Integrate into upload and send-fax routes**
+
+In `src/app/api/upload/route.ts`, sanitize the filename before storing:
+```typescript
+import { sanitizeFilename } from '@/lib/sanitize'
+
+// Before storeFile call:
+const safeName = sanitizeFilename(file.name)
+const id = await storeFile(buffer, safeName, file.type)
+```
+
+In `src/app/api/send-fax/route.ts`, sanitize cover page text:
+```typescript
+import { sanitizeText } from '@/lib/sanitize'
+
+// When building coverPageText:
+if (coverPage.to) parts.push(`To: ${sanitizeText(coverPage.to, 200)}`)
+if (coverPage.from) parts.push(`From: ${sanitizeText(coverPage.from, 200)}`)
+if (coverPage.subject) parts.push(`Subject: ${sanitizeText(coverPage.subject, 200)}`)
+if (coverPage.message) parts.push(`\n${sanitizeText(coverPage.message, 1000)}`)
+```
+
+**Step 6: Commit**
+
+```bash
+git add src/lib/sanitize.ts src/lib/__tests__/sanitize.test.ts src/app/api/upload/route.ts src/app/api/send-fax/route.ts
+git commit -m "feat: add filename and text sanitization for security"
+```
+
+---
+
+## Task 9: Rate Limiting with TDD
+
+**Files:**
+- Create: `src/lib/rate-limit.ts`
+- Create: `src/lib/__tests__/rate-limit.test.ts`
+- Modify: `src/app/api/upload/route.ts`
+
+**Step 1: Write failing tests**
+
+Create `src/lib/__tests__/rate-limit.test.ts`:
+```typescript
+import { describe, it, expect, beforeEach } from 'vitest'
+import { RateLimiter } from '../rate-limit'
+
+describe('RateLimiter', () => {
+  let limiter: RateLimiter
+
+  beforeEach(() => {
+    limiter = new RateLimiter({ maxRequests: 3, windowMs: 1000 })
+  })
+
+  it('allows requests under the limit', () => {
+    expect(limiter.check('ip-1')).toEqual({ allowed: true, remaining: 2 })
+    expect(limiter.check('ip-1')).toEqual({ allowed: true, remaining: 1 })
+    expect(limiter.check('ip-1')).toEqual({ allowed: true, remaining: 0 })
+  })
+
+  it('blocks requests over the limit', () => {
+    limiter.check('ip-1')
+    limiter.check('ip-1')
+    limiter.check('ip-1')
+    const result = limiter.check('ip-1')
+    expect(result.allowed).toBe(false)
+    expect(result.retryAfterMs).toBeGreaterThan(0)
+  })
+
+  it('tracks different IPs separately', () => {
+    limiter.check('ip-1')
+    limiter.check('ip-1')
+    limiter.check('ip-1')
+    expect(limiter.check('ip-1').allowed).toBe(false)
+    expect(limiter.check('ip-2').allowed).toBe(true)
+  })
+
+  it('resets after window expires', async () => {
+    const fastLimiter = new RateLimiter({ maxRequests: 1, windowMs: 50 })
+    fastLimiter.check('ip-1')
+    expect(fastLimiter.check('ip-1').allowed).toBe(false)
+    await new Promise((r) => setTimeout(r, 60))
+    expect(fastLimiter.check('ip-1').allowed).toBe(true)
+  })
+})
+```
+
+**Step 2: Run tests to verify they fail**
+
+```bash
+npm run test:run -- src/lib/__tests__/rate-limit.test.ts
+```
+
+Expected: FAIL.
+
+**Step 3: Write minimal implementation**
+
+Create `src/lib/rate-limit.ts`:
+```typescript
+interface RateLimitConfig {
+  maxRequests: number
+  windowMs: number
+}
+
+interface RateLimitEntry {
+  count: number
+  resetAt: number
+}
+
+interface RateLimitResult {
+  allowed: boolean
+  remaining: number
+  retryAfterMs?: number
+}
+
+export class RateLimiter {
+  private store = new Map<string, RateLimitEntry>()
+  private config: RateLimitConfig
+
+  constructor(config: RateLimitConfig) {
+    this.config = config
+  }
+
+  check(key: string): RateLimitResult {
+    const now = Date.now()
+    const entry = this.store.get(key)
+
+    // Clean expired entry
+    if (entry && now >= entry.resetAt) {
+      this.store.delete(key)
+    }
+
+    const current = this.store.get(key)
+
+    if (!current) {
+      this.store.set(key, { count: 1, resetAt: now + this.config.windowMs })
+      return { allowed: true, remaining: this.config.maxRequests - 1 }
+    }
+
+    if (current.count >= this.config.maxRequests) {
+      return {
+        allowed: false,
+        remaining: 0,
+        retryAfterMs: current.resetAt - now,
+      }
+    }
+
+    current.count++
+    return { allowed: true, remaining: this.config.maxRequests - current.count }
+  }
+}
+
+// Singleton instances for API routes
+export const uploadLimiter = new RateLimiter({
+  maxRequests: 10,
+  windowMs: 60 * 60 * 1000, // 10 uploads per hour per IP
+})
+
+export const paymentLimiter = new RateLimiter({
+  maxRequests: 20,
+  windowMs: 60 * 60 * 1000, // 20 payment attempts per hour per IP
+})
+```
+
+**Step 4: Run tests to verify they pass**
+
+```bash
+npm run test:run -- src/lib/__tests__/rate-limit.test.ts
+```
+
+Expected: All 4 tests PASS.
+
+**Step 5: Integrate into API routes**
+
+Add to `src/app/api/upload/route.ts` at the top of the POST handler:
+```typescript
+import { uploadLimiter } from '@/lib/rate-limit'
+
+// At the start of POST handler:
+const ip = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown'
+const rateCheck = uploadLimiter.check(ip)
+if (!rateCheck.allowed) {
+  return NextResponse.json(
+    { error: 'Too many uploads. Please try again later.' },
+    { status: 429, headers: { 'Retry-After': String(Math.ceil((rateCheck.retryAfterMs || 0) / 1000)) } }
+  )
+}
+```
+
+Add to `src/app/api/payment/route.ts` at the top of the POST handler:
+```typescript
+import { paymentLimiter } from '@/lib/rate-limit'
+
+const ip = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown'
+const rateCheck = paymentLimiter.check(ip)
+if (!rateCheck.allowed) {
+  return NextResponse.json(
+    { error: 'Too many payment attempts. Please try again later.' },
+    { status: 429, headers: { 'Retry-After': String(Math.ceil((rateCheck.retryAfterMs || 0) / 1000)) } }
+  )
+}
+```
+
+**Step 6: Commit**
+
+```bash
+git add src/lib/rate-limit.ts src/lib/__tests__/rate-limit.test.ts src/app/api/upload/route.ts src/app/api/payment/route.ts
+git commit -m "feat: add rate limiting for upload and payment endpoints"
+```
+
+---
+
+## Task 10: Server-Side Price Verification
+
+**Files:**
+- Modify: `src/app/api/send-fax/route.ts`
+
+**Step 1: Add price verification in send-fax route**
+
+In `src/app/api/send-fax/route.ts`, after retrieving the PaymentIntent, verify the amount matches what we'd calculate server-side:
+
+```typescript
+import { calculatePrice } from '@/lib/pricing'
+
+// After: const paymentIntent = await stripe.paymentIntents.retrieve(paymentIntentId)
+// Add:
+const { fileId, faxNumber, pageCount, hasCoverPage } = paymentIntent.metadata
+const expectedPrice = calculatePrice(Number(pageCount), hasCoverPage === 'true')
+
+if (paymentIntent.amount !== expectedPrice.total) {
+  return NextResponse.json(
+    { error: 'Payment amount mismatch. Possible tampering detected.' },
+    { status: 400 }
+  )
+}
+```
+
+**Step 2: Commit**
+
+```bash
+git add src/app/api/send-fax/route.ts
+git commit -m "feat: add server-side price verification before fax dispatch"
+```
+
+---
+
+## Task 11: Payment API Route
 
 **Files:**
 - Create: `src/app/api/payment/route.ts`
@@ -962,7 +1535,7 @@ git commit -m "feat: add Stripe payment intent API route"
 
 ---
 
-## Task 8: Send Fax API Route
+## Task 12: Send Fax API Route
 
 **Files:**
 - Create: `src/app/api/send-fax/route.ts`
@@ -1100,7 +1673,7 @@ git commit -m "feat: add send-fax API route with Phaxio integration"
 
 ---
 
-## Task 9: Fax Status API Route
+## Task 13: Fax Status API Route
 
 **Files:**
 - Create: `src/app/api/fax-status/[id]/route.ts`
@@ -1144,7 +1717,7 @@ git commit -m "feat: add fax status polling API route"
 
 ---
 
-## Task 10: Shared UI Components
+## Task 14: Shared UI Components
 
 **Files:**
 - Create: `src/components/stamp-badge.tsx`
@@ -1242,7 +1815,7 @@ git commit -m "feat: add shared retro-modern UI components"
 
 ---
 
-## Task 11: Upload Drop Zone Component
+## Task 15: Upload Drop Zone Component
 
 **Files:**
 - Create: `src/components/upload-zone.tsx`
@@ -1459,7 +2032,7 @@ git commit -m "feat: add upload drop zone component with file preview"
 
 ---
 
-## Task 12: Fax Configuration Form Component
+## Task 16: Fax Configuration Form Component
 
 **Files:**
 - Create: `src/components/fax-config-form.tsx`
@@ -1632,7 +2205,7 @@ git commit -m "feat: add fax configuration form with cover page toggle"
 
 ---
 
-## Task 13: Price Summary Component
+## Task 17: Price Summary Component
 
 **Files:**
 - Create: `src/components/price-summary.tsx`
@@ -1742,7 +2315,7 @@ git commit -m "feat: add receipt-style price summary component"
 
 ---
 
-## Task 14: Stripe Payment Component
+## Task 18: Stripe Payment Component
 
 **Files:**
 - Create: `src/components/payment-form.tsx`
@@ -1874,7 +2447,7 @@ git commit -m "feat: add Stripe payment form component"
 
 ---
 
-## Task 15: Sending Animation Component
+## Task 19: Sending Animation Component
 
 **Files:**
 - Create: `src/components/sending-animation.tsx`
@@ -2011,7 +2584,7 @@ git commit -m "feat: add retro fax sending animation component"
 
 ---
 
-## Task 16: Main Page — Wire Everything Together
+## Task 20: Main Page — Wire Everything Together
 
 **Files:**
 - Modify: `src/app/page.tsx`
@@ -2409,7 +2982,7 @@ git commit -m "feat: wire up complete fax sending flow on main page"
 
 ---
 
-## Task 17: Run All Tests & Final Verification
+## Task 21: Run All Tests & Final Verification
 
 **Step 1: Run all unit tests**
 
@@ -2461,15 +3034,19 @@ git commit -m "fix: resolve build and test issues"
 | 4 | File validation utility (TDD) | 5 |
 | 5 | Fax number validation (TDD) | 5 |
 | 6 | Upload API route + file storage (TDD) | 6 |
-| 7 | Payment API route | 3 |
-| 8 | Send fax API route | 3 |
-| 9 | Fax status API route | 2 |
-| 10 | Shared UI components | 4 |
-| 11 | Upload zone component (TDD) | 5 |
-| 12 | Fax config form component | 2 |
-| 13 | Price summary component (TDD) | 5 |
-| 14 | Stripe payment component | 3 |
-| 15 | Sending animation component | 2 |
-| 16 | Main page wiring | 4 |
-| 17 | Final verification | 4 |
-| **Total** | | **72 steps** |
+| 7 | Magic byte file validation (TDD) | 6 |
+| 8 | Filename & text sanitization (TDD) | 6 |
+| 9 | Rate limiting (TDD) | 6 |
+| 10 | Server-side price verification | 2 |
+| 11 | Payment API route | 3 |
+| 12 | Send fax API route | 3 |
+| 13 | Fax status API route | 2 |
+| 14 | Shared UI components | 4 |
+| 15 | Upload zone component (TDD) | 5 |
+| 16 | Fax config form component | 2 |
+| 17 | Price summary component (TDD) | 5 |
+| 18 | Stripe payment component | 3 |
+| 19 | Sending animation component | 2 |
+| 20 | Main page wiring | 4 |
+| 21 | Final verification | 4 |
+| **Total** | | **92 steps** |
