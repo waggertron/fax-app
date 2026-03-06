@@ -5,9 +5,10 @@ describe('stripe helper', () => {
     vi.resetModules()
   })
 
-  it('throws if STRIPE_SECRET_KEY is not set', async () => {
+  it('throws if STRIPE_SECRET_KEY is not set when accessed', async () => {
     vi.stubEnv('STRIPE_SECRET_KEY', '')
-    await expect(() => import('../stripe')).rejects.toThrow('STRIPE_SECRET_KEY is not set')
+    const mod = await import('../stripe')
+    expect(() => mod.getStripe()).toThrow('STRIPE_SECRET_KEY is not set')
   })
 
   it('exports a stripe instance when STRIPE_SECRET_KEY is set', async () => {
